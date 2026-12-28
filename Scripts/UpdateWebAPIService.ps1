@@ -10,7 +10,8 @@
        is never installed. A list with a line that has no hash is refused too. A deployed file that is not in the list
        is ignored.
     1. Lists what changes. With -Preview it stops here.
-    2. Stops the service.
+    2. Stops the service, and waits until its process has ended and no file to be changed is in use. When one stays in
+       use, nothing is changed.
     3. Copies the new and changed files.
     4. Removes old program files (*.dll, *.exe, *.pdb, *.xml, *.deps.json, *.runtimeconfig.json) that the new version
        does not have, only in folders it has too. Nothing else is ever removed: settings, logs and data that exist only
@@ -78,6 +79,40 @@ function Get-RelativeFiles {
     }
 
     return $files
+}
+
+# Throws while a file to be changed is in use, after waiting for it: a program that says it has stopped can hold its files
+# a little longer. Checked before the first change, so that no mix of old and new files is left behind.
+function Wait-Unlocked {
+    param([string]$Directory, [string[]]$RelativePaths)
+
+    $deadline = (Get-Date).AddSeconds(60)
+    $paths = @($RelativePaths | ForEach-Object { Join-Path $Directory $_ } | Where-Object { Test-Path -LiteralPath $_ })
+    while ($true) {
+        $paths = @($paths | Where-Object {
+            $path = $_
+            try {
+                [System.IO.File]::Open($path, "Open", "Write", "None").Dispose()
+                $false
+            }
+            catch [System.IO.IOException] {
+                $true
+            }
+            catch [System.UnauthorizedAccessException] {
+                -not (Get-Item -LiteralPath $path -Force).IsReadOnly
+            }
+        })
+        if ($paths.Count -eq 0) {
+            return
+        }
+
+        if ((Get-Date) -ge $deadline) {
+            $names = @(Get-Process | Where-Object { @($_.Path) + @($_.Modules.FileName) -like "$([WildcardPattern]::Escape($Directory))\*" } | ForEach-Object { "$($_.ProcessName) ($($_.Id))" })
+            throw "$($paths.Count) file(s) are in use, for example $($paths[0]). Programs that run from this folder: $(if ($names) { $names -join ', ' } else { 'none found' })."
+        }
+
+        Start-Sleep -Milliseconds 500
+    }
 }
 
 if (-not $Source) {
@@ -218,13 +253,22 @@ if ($Preview) {
 
 # --- The update ---
 $isFailed = $false
+$isChanged = $false
 try {
     if ($null -ne $service) {
         Write-Host "Stopping $ServiceName..."
+        $processId = (Get-CimInstance Win32_Service -Filter "Name='$ServiceName'").ProcessId
         Stop-Service -Name $ServiceName -Force
         $service.WaitForStatus("Stopped", [System.TimeSpan]::FromSeconds(60))
+
+        # The service counts as stopped before its process has ended.
+        if ($processId) {
+            Wait-Process -Id $processId -Timeout 60 -ErrorAction SilentlyContinue
+        }
     }
 
+    Wait-Unlocked -Directory $Destination -RelativePaths ($copies.ToArray() + $removals.ToArray())
+    $isChanged = $true
     foreach ($relativePath in $copies) {
         $path = Join-Path $Destination $relativePath
         $directory = Split-Path $path -Parent
@@ -245,7 +289,7 @@ try {
 }
 catch {
     $isFailed = $true
-    Write-Host "The update stopped half way: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "$(if ($isChanged) { 'The update stopped half way' } else { 'Nothing was changed' }): $($_.Exception.Message)" -ForegroundColor Red
     Write-Host "Run the script again once the cause is gone." -ForegroundColor Red
 }
 
