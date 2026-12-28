@@ -24,7 +24,7 @@
     Exit codes: 0 updated or previewed, 1 failed, 2 refused before anything was changed.
 
 .PARAMETER Source
-    The deployed service. Default: DiGi.WebAPI.WindowsService beside the folder of this script.
+    The deployed service. Default: DiGi.WebAPI.WindowsService two folders above the folder of this script.
 
 .PARAMETER Destination
     The folder of the installed service.
@@ -81,7 +81,7 @@ function Get-RelativeFiles {
 }
 
 if (-not $Source) {
-    $Source = Join-Path (Split-Path $PSScriptRoot -Parent) "DiGi.WebAPI.WindowsService"
+    $Source = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) "DiGi.WebAPI.WindowsService"
 }
 
 if (-not (Test-Path -LiteralPath (Join-Path $Source "DiGi.WebAPI.WindowsService.exe"))) {

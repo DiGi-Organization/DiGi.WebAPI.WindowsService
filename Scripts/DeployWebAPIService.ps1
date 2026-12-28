@@ -9,7 +9,8 @@
     1. Copies bin to <SoftwareDirectory>\DiGi.WebAPI.WindowsService, without the settings of DiGi Node,
        'extensions\node\Node.json' and 'NodeAdmin.json': they belong to the server (DiGi.Node D98), and NodeAdmin.json holds
        the operator key. The committed files go along as 'Node.default.json' and 'NodeAdmin.default.json'.
-    2. Copies UpdateWebAPIService.ps1, which installs the service on the server, to <SoftwareDirectory>\Scripts.
+    2. Copies UpdateWebAPIService.ps1, which installs the service on the server, to
+       <SoftwareDirectory>\Scripts\ALIWAVA, the folder of the database server.
     3. Lists the files with their SHA-256 in 'DiGi.WebAPI.WindowsService.sha256' beside the folder. That script installs
        nothing that differs from the list, so a folder that is still being synchronized is never installed.
 
@@ -40,49 +41,10 @@ $ErrorActionPreference = "Stop"
 $name_Service = "DiGi.WebAPI.WindowsService"
 $names_NodeSettings = @("Node", "NodeAdmin")
 
-# The synchronization client locks each file it uploads, i.e. the ones just copied: they are waited for, all together
-# no longer than this.
-$listTimeoutSeconds = 120
-
 $baseDir = (Resolve-Path "$PSScriptRoot\..\..").Path
 $source = "$baseDir\$name_Service\bin"
 $path_Sync = "$baseDir\DiGi.Maintenance\Scripts\SyncDirectory.ps1"
-
-# The files of a source that did not reach the destination whole. Logs and reports are no part of a deploy.
-function Get-MissingFiles {
-    param([string]$Source, [string]$Destination, [string[]]$ExcludePath)
-
-    $directory = (Resolve-Path -LiteralPath $Source).ProviderPath.TrimEnd("\")
-    foreach ($file in Get-ChildItem -LiteralPath $directory -Recurse -File -Force) {
-        $relativePath = $file.FullName.Substring($directory.Length + 1)
-        if ($ExcludePath -contains $relativePath -or $relativePath -match '(\A|\\)logs\\|\Areports\\' -or $relativePath -like "*.log") {
-            continue
-        }
-
-        $file_Destination = Get-Item -LiteralPath (Join-Path $Destination $relativePath) -Force -ErrorAction SilentlyContinue
-        if ($null -eq $file_Destination -or $file_Destination.Length -ne $file.Length) {
-            $relativePath
-        }
-    }
-}
-
-# The SHA-256 of a file, waiting while another process locks it. Throws after the deadline.
-function Get-UnlockedFileHash {
-    param([string]$Path, [datetime]$Deadline)
-
-    while ($true) {
-        try {
-            return (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash
-        }
-        catch {
-            if ((Get-Date) -ge $Deadline) {
-                throw
-            }
-
-            Start-Sleep -Milliseconds 500
-        }
-    }
-}
+$path_WriteFileList = "$baseDir\DiGi.Maintenance\Scripts\WriteFileList.ps1"
 
 if ([string]::IsNullOrWhiteSpace($SoftwareDirectory)) {
     Write-Host "-SoftwareDirectory is not set." -ForegroundColor Red
@@ -94,27 +56,28 @@ if (-not (Test-Path -LiteralPath "$source\$name_Service.exe")) {
     exit 2
 }
 
-if (-not (Test-Path -LiteralPath $path_Sync)) {
-    Write-Host "'$path_Sync' not found. Pull DiGi.Maintenance." -ForegroundColor Red
-    exit 2
+foreach ($path in @($path_Sync, $path_WriteFileList)) {
+    if (-not (Test-Path -LiteralPath $path)) {
+        Write-Host "'$path' not found. Pull DiGi.Maintenance." -ForegroundColor Red
+        exit 2
+    }
 }
 
 try {
-    New-Item -ItemType Directory -Path "$SoftwareDirectory\Scripts", "$SoftwareDirectory\$name_Service" -Force | Out-Null
+    New-Item -ItemType Directory -Path "$SoftwareDirectory\Scripts\ALIWAVA", "$SoftwareDirectory\$name_Service" -Force | Out-Null
     $destination = (Resolve-Path -LiteralPath "$SoftwareDirectory\$name_Service").ProviderPath.TrimEnd("\")
-    $path_List = "$destination.sha256"
 
     # The old list first: from here on the server refuses the folder until the new one is there.
-    Remove-Item -LiteralPath $path_List -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath "$destination.sha256" -Force -ErrorAction SilentlyContinue
 
     foreach ($name in $Extensions.Keys) {
         if (-not (Test-Path -LiteralPath $Extensions[$name])) {
             throw "There is no $($Extensions[$name]), the source of the extension '$name'."
         }
 
-        $missing = @(Get-MissingFiles -Source $Extensions[$name] -Destination "$source\extensions\$name")
-        if ($missing.Count -gt 0) {
-            throw "The extension '$name' is not whole in $source. $($missing.Count) file(s) are missing or differ, for example $($missing[0])."
+        & $path_WriteFileList -Source $Extensions[$name] -Destination "$source\extensions\$name" -CheckOnly
+        if ($LASTEXITCODE -ne 0) {
+            throw "The extension '$name' is not whole in $source."
         }
     }
 
@@ -144,20 +107,7 @@ try {
         }
     }
 
-    Copy-Item -LiteralPath "$PSScriptRoot\UpdateWebAPIService.ps1" -Destination "$SoftwareDirectory\Scripts" -Force
-
-    $missing = @(Get-MissingFiles -Source $source -Destination $destination -ExcludePath $paths_Settings)
-    if ($missing.Count -gt 0) {
-        throw "$($missing.Count) file(s) did not reach $destination whole, for example $($missing[0])."
-    }
-
-    # --- List ---
-    # Never a line without a hash: the server script refuses such a list.
-    $deadline = (Get-Date).AddSeconds($listTimeoutSeconds)
-    $lines = @(Get-ChildItem -LiteralPath $destination -Recurse -File -Force | Sort-Object FullName | ForEach-Object {
-        "$(Get-UnlockedFileHash -Path $_.FullName -Deadline $deadline) $($_.FullName.Substring($destination.Length + 1))"
-    })
-    [System.IO.File]::WriteAllLines($path_List, [string[]]$lines)
+    Copy-Item -LiteralPath "$PSScriptRoot\UpdateWebAPIService.ps1" -Destination "$SoftwareDirectory\Scripts\ALIWAVA" -Force
 }
 catch {
     Write-Host "The service is not deployed whole: $($_.Exception.Message)" -ForegroundColor Red
@@ -165,5 +115,5 @@ catch {
     exit 1
 }
 
-Write-Host "Listed $($lines.Count) files in $path_List." -ForegroundColor Green
-exit 0
+& $path_WriteFileList -Source $source -Destination $destination -ExcludePath $paths_Settings
+exit $LASTEXITCODE
