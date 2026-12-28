@@ -24,7 +24,8 @@ cd "$env:ProgramData\DiGi\DiGi.WebAPI.WindowsService"
 .\DiGi.WebAPI.WindowsService.exe --install
 Start-Service -Name DiGi.WebAPI.WindowsService
 
-# Update from the synchronized software folder: run its Scripts\UpdateWebAPIService.ps1 (-Preview first)
+# Update from the synchronized software folder: run its Scripts\UpdateWebAPIService.ps1 (-Preview first).
+# How the service gets into that folder: Scripts/README.md of this repository
 
 # Restart after a change of settings
 Restart-Service -Name DiGi.WebAPI.WindowsService

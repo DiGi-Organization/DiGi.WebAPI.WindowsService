@@ -3,11 +3,12 @@
     Installs a deployed DiGi.WebAPI.WindowsService on the server and leaves the server's own settings alone.
 
 .DESCRIPTION
-    Runs on the server, as administrator, in Windows PowerShell 5.1 or PowerShell 7. DiGi.Maintenance's Deploy.ps1 puts
+    Runs on the server, as administrator, in Windows PowerShell 5.1 or PowerShell 7. DeployWebAPIService.ps1 puts
     this script and the service into the software directory, with a list of its files (DiGi.WebAPI.WindowsService.sha256).
 
     0. Refuses to go on until every listed file is there and unchanged, so a folder that is still being synchronized
-       is never installed. A file that is not in the list is ignored.
+       is never installed. A list with a line that has no hash is refused too. A deployed file that is not in the list
+       is ignored.
     1. Lists what changes. With -Preview it stops here.
     2. Stops the service.
     3. Copies the new and changed files.
@@ -120,6 +121,10 @@ $hashes = @{}
 foreach ($line in [System.IO.File]::ReadAllLines($path_List)) {
     if ($line -match '\A([0-9A-Fa-f]{64}) (.+)\z') {
         $hashes[$Matches[2]] = $Matches[1]
+    }
+    else {
+        # Never skipped: a file that is not in the list is removed from the server as an old one.
+        Stop-Refused "The list $path_List has a line without a hash or a path: '$line'. Deploy again."
     }
 }
 
